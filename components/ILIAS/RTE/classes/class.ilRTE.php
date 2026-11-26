@@ -28,6 +28,9 @@ use ILIAS\HTTP\Agent\AgentDetermination;
  */
 class ilRTE
 {
+    private const IMG_TAG_PATTERN = '/<img\b[^>]*>/i';
+    private const DATA_ID_PATTERN = '/\sdata-id=(["\'])([0-9]+)\1/i';
+
     protected ilGlobalTemplateInterface $tpl;
     protected ilCtrlInterface $ctrl;
     protected ilObjUser $user;
@@ -141,10 +144,7 @@ class ilRTE
     public static function _cleanupMediaObjectUsage(string $a_text, string $a_usage_type, int $a_usage_id): void
     {
         $mobs = ilObjMediaObject::_getMobsOfObject($a_usage_type, $a_usage_id);
-        while (preg_match('/src="[^"]*" data-id="([0-9]+)"/', $a_text, $found)) {
-            $a_text = str_replace($found[0], '', $a_text);
-            $found_mob_id = (int) $found[1];
-
+        foreach (array_unique(self::getMobIdsFromImgTags($a_text)) as $found_mob_id) {
             if (!in_array($found_mob_id, $mobs, true) && ilObjMediaObject::_exists($found_mob_id)) {
                 // save usage if missing
                 ilObjMediaObject::_saveUsage($found_mob_id, $a_usage_type, $a_usage_id);
@@ -185,11 +185,21 @@ class ilRTE
         }
 
         if ($a_direction === 0) {
-            $a_text = preg_replace(
-                '/src="[^"]*" data-id="([0-9]+)"/',
-                'src="il_' . $nic . '_mob_\\1"',
+            $a_text = preg_replace_callback(
+                self::IMG_TAG_PATTERN,
+                static function (array $img) use ($nic): string {
+                    if (!preg_match(self::DATA_ID_PATTERN, $img[0], $data_id)) {
+                        return $img[0];
+                    }
+                    return preg_replace(
+                        '/(\ssrc=)(?:"[^"]*"|\'[^\']*\')/i',
+                        '${1}"il_' . $nic . '_mob_' . $data_id[2] . '"',
+                        preg_replace(self::DATA_ID_PATTERN, '', $img[0]),
+                        1
+                    );
+                },
                 $a_text
-            );
+            ) ?? $a_text;
         } else {
             $resulttext = $a_text;
             if (preg_match_all('/src="(il_[0-9]+_mob_([0-9]+))"/', $a_text, $matches)) {
@@ -221,22 +231,44 @@ class ilRTE
 
         $mediaObjects = [];
         if ($a_direction === 0) {
-            $is_matching = preg_match_all('/src="[^"]*" data-id="([0-9]+)"/', $a_text, $matches);
+            $found_mob_ids = self::getMobIdsFromImgTags($a_text);
         } else {
-            $is_matching = preg_match_all('/src="il_[0-9]+_mob_([0-9]+)"/', $a_text, $matches);
+            preg_match_all('/src="il_[0-9]+_mob_([0-9]+)"/', $a_text, $matches);
+            $found_mob_ids = array_map('intval', $matches[1]);
         }
 
-        if ($is_matching) {
-            foreach ($matches[1] as $mob) {
-                $mob = (int) $mob;
-
-                if (ilObjMediaObject::_exists($mob) && !in_array($mob, $mediaObjects, true)) {
-                    $mediaObjects[] = $mob;
-                }
+        foreach ($found_mob_ids as $mob) {
+            if (ilObjMediaObject::_exists($mob) && !in_array($mob, $mediaObjects, true)) {
+                $mediaObjects[] = $mob;
             }
         }
 
         return $mediaObjects;
+    }
+
+    /**
+     * Returns the ids of all media objects referenced by a data-id attribute of an img tag.
+     *
+     * TinyMCE serializes the attributes in the order of the valid_elements definition and appends
+     * the unlisted data-id last, so it is not adjacent to src (e.g. `src="..." width="..." data-id="1"`).
+     * The data-id is therefore looked up anywhere within the img tag. `[^>]*` does not backtrack,
+     * even on large base64 data URIs (see Mantis 48405).
+     *
+     * @return int[]
+     */
+    protected static function getMobIdsFromImgTags(string $a_text): array
+    {
+        if (!preg_match_all(self::IMG_TAG_PATTERN, $a_text, $img_tags)) {
+            return [];
+        }
+
+        $mob_ids = [];
+        foreach ($img_tags[0] as $img_tag) {
+            if (preg_match(self::DATA_ID_PATTERN, $img_tag, $data_id)) {
+                $mob_ids[] = (int) $data_id[2];
+            }
+        }
+        return $mob_ids;
     }
 
     public function setRTERootBlockElement(?string $a_root_block_element): self

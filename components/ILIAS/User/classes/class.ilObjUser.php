@@ -1117,7 +1117,7 @@ class ilObjUser extends ilObject
 
         $ilAppEventHandler = $DIC['ilAppEventHandler'];
         $ilAppEventHandler->raise(
-            'Services/User',
+            'components/ILIAS/User',
             'deleteUser',
             ['usr_id' => $this->getId()]
         );
@@ -3858,7 +3858,8 @@ class ilObjUser extends ilObject
 
         $date = date('Y-m-d H:i:s', (time() - ($periodInDays * 24 * 60 * 60)));
 
-        $query = 'SELECT usr_id FROM usr_data WHERE last_login IS NOT NULL AND last_login < %s';
+        $query = 'SELECT usr_id FROM usr_data WHERE last_login IS NOT NULL AND last_login < %s'
+            . ' ORDER BY last_login ASC';
 
         $ids = [];
 

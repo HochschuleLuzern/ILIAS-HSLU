@@ -32,6 +32,11 @@ class ilCronDeleteInactiveUserAccounts extends ilCronJob
     private const DEFAULT_INACTIVITY_PERIOD = 365;
     private const DEFAULT_REMINDER_PERIOD = 0;
 
+    /**
+     * HSLU: Time limit for a single run.
+     */
+    private const MAX_RUN_DURATION_SECONDS = 10 * 60;
+
     private const ACTION_USER_NONE = 0;
     private const ACTION_USER_REMINDER_MAIL_SENT = 1;
     private const ACTION_USER_DELETED = 2;
@@ -205,7 +210,24 @@ class ilCronDeleteInactiveUserAccounts extends ilCronJob
 
     public function run(): ilCronJobResult
     {
+        // HSLU: only run during offpeak hours if configured
+        if ($this->settings->get('cron_inactive_user_delete_offpeak_only')) {
+            $weekday = (int) date('N');
+            $hour = (int) date('G');
+            $is_offpeak = $weekday >= 6 || $hour >= 20 || $hour <= 7;
+            if (!$is_offpeak) {
+                $message = "Offpeak only is set, but it is not offpeak (weekday=$weekday, hour=$hour), exiting.";
+                $this->log->info('CRON - ilCronDeleteInactiveUserAccounts::run(), ' . $message);
+
+                $result = new ilCronJobResult();  // The default status is STATUS_NO_ACTION, which is perfect here.
+                $result->setMessage($message);
+                return $result;
+            }
+        }
+
         $status = ilCronJobResult::STATUS_NO_ACTION;
+        $started_at = time();
+        $limit_reached = false;
         $check_mail = $this->delete_period - $this->reminder_period;
         $usr_ids = ilObjUser::getUserIdsByInactivityPeriod($check_mail);
         $counters = [
@@ -214,6 +236,12 @@ class ilCronDeleteInactiveUserAccounts extends ilCronJob
             self::ACTION_USER_DELETED => 0
         ];
         foreach ($usr_ids as $usr_id) {
+            // HSLU
+            if (time() - $started_at >= self::MAX_RUN_DURATION_SECONDS) {
+                $limit_reached = true;
+                break;
+            }
+
             if ($usr_id === ANONYMOUS_USER_ID || $usr_id === SYSTEM_USER_ID) {
                 continue;
             }
@@ -233,14 +261,14 @@ class ilCronDeleteInactiveUserAccounts extends ilCronJob
         }
 
         $this->cron_delete_reminder_mail->removeEntriesFromTableIfLastLoginIsNewer();
-        $this->log->write(
-            'CRON - ilCronDeleteInactiveUserAccounts::run(), deleted '
-            . "=> {$counters[self::ACTION_USER_DELETED]} User(s), sent reminder "
-            . "mail to {$counters[self::ACTION_USER_REMINDER_MAIL_SENT]} User(s)"
-        );
+        $message = "Deleted {$counters[self::ACTION_USER_DELETED]} user(s), sent reminder "
+            . "mail to {$counters[self::ACTION_USER_REMINDER_MAIL_SENT]} user(s)"
+            . ($limit_reached ? ', stopped after time limit reached' : '');
+        $this->log->write('CRON - ilCronDeleteInactiveUserAccounts::run(), ' . $message);
 
         $result = new ilCronJobResult();
         $result->setStatus($status);
+        $result->setMessage($message);
 
         return $result;
     }
